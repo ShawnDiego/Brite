@@ -44,7 +44,7 @@ if errorlevel 1 exit /b 1
 cl %CXXFLAGS% -c -Foobj/Log.obj src/Log.cpp
 if errorlevel 1 exit /b 1
 
-cl %CXXFLAGS% -c -Foobj/LogWindow.obj obj/SettingsWindow.obj src/LogWindow.cpp
+cl %CXXFLAGS% -c -Foobj/LogWindow.obj src/LogWindow.cpp
 if errorlevel 1 exit /b 1
 
 
@@ -55,10 +55,23 @@ rc -Iinclude -foobj/studio-brightness-plusplus.res studio-brightness-plusplus.rc
 if errorlevel 1 exit /b 1
 
 :: Link everything
-cl -Fe./bin/studio-brightness-plusplus.exe obj/main.obj obj/hid.obj obj/Settings.obj obj/OSDWindow.obj obj/TrayPopup.obj obj/Log.obj obj/LogWindow.obj obj/SettingsWindow.obj obj/studio-brightness-plusplus.res ^
+set "PRIMARY_EXE=./bin/studio-brightness-plusplus.exe"
+set "FALLBACK_EXE=./bin/studio-brightness-plusplus-new.exe"
+
+cl -Fe%PRIMARY_EXE% obj/main.obj obj/hid.obj obj/Settings.obj obj/OSDWindow.obj obj/TrayPopup.obj obj/Log.obj obj/LogWindow.obj obj/SettingsWindow.obj obj/studio-brightness-plusplus.res ^
     -link /MANIFEST:EMBED /MANIFESTINPUT:studio-brightness-plusplus.manifest ^
     hid.lib setupapi.lib shlwapi.lib wbemuuid.lib comctl32.lib User32.lib Shell32.lib Gdi32.lib ^
     sensorsapi.lib ole32.lib Advapi32.lib gdiplus.lib PortableDeviceGuids.lib
-if errorlevel 1 exit /b 1
 
-echo Build successful.
+if errorlevel 1 (
+    echo Primary output is busy or unavailable. Trying fallback output: %FALLBACK_EXE%
+    cl -Fe%FALLBACK_EXE% obj/main.obj obj/hid.obj obj/Settings.obj obj/OSDWindow.obj obj/TrayPopup.obj obj/Log.obj obj/LogWindow.obj obj/SettingsWindow.obj obj/studio-brightness-plusplus.res ^
+        -link /MANIFEST:EMBED /MANIFESTINPUT:studio-brightness-plusplus.manifest ^
+        hid.lib setupapi.lib shlwapi.lib wbemuuid.lib comctl32.lib User32.lib Shell32.lib Gdi32.lib ^
+        sensorsapi.lib ole32.lib Advapi32.lib gdiplus.lib PortableDeviceGuids.lib
+    if errorlevel 1 exit /b 1
+    echo Build successful. Output: %FALLBACK_EXE%
+    exit /b 0
+)
+
+echo Build successful. Output: %PRIMARY_EXE%

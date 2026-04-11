@@ -57,6 +57,24 @@ std::mutex                 g_displayMutex;
 // GDI+
 static ULONG_PTR gdiplusToken;
 
+enum class OSDPolicy {
+	RespectSetting,
+	ForceShow,
+	Hide
+};
+
+static bool shouldShowOSD(OSDPolicy policy) {
+	switch (policy) {
+	case OSDPolicy::ForceShow:
+		return true;
+	case OSDPolicy::RespectSetting:
+		return g_settings.showOSD;
+	case OSDPolicy::Hide:
+	default:
+		return false;
+	}
+}
+
 // Auto-adjust control
 static long computeDeadband(ULONG minB, ULONG maxB) {
 	long range = (long)std::max<ULONG>(1, maxB - minB);
@@ -67,21 +85,37 @@ static long computeDeadband(ULONG minB, ULONG maxB) {
 static void unregisterHotkeys(HWND h) {
 	UnregisterHotKey(h, ID_HOTKEY_UP);
 	UnregisterHotKey(h, ID_HOTKEY_DOWN);
+	UnregisterHotKey(h, ID_HOTKEY_CUSTOM_UP);
+	UnregisterHotKey(h, ID_HOTKEY_CUSTOM_DOWN);
 }
+
+static bool registerOneHotkey(HWND h, int id, UINT mods, UINT vk, const wchar_t *label, bool required) {
+	if (RegisterHotKey(h, id, mods, vk))
+		return true;
+
+	DWORD err = GetLastError();
+	Log::Warn(L"Failed to register hotkey %s (mods=0x%X, vk=0x%X, err=%lu)", label, mods, vk, err);
+	return !required;
+}
+
 bool registerHotkeys(HWND h) {
 	unregisterHotkeys(h);
-	// Always register F1/F2 as brightness hotkeys
-	bool ok = true;
-	ok = ok && RegisterHotKey(h, ID_HOTKEY_DOWN, 0, VK_F1);  // F1 = decrease
-	ok = ok && RegisterHotKey(h, ID_HOTKEY_UP, 0, VK_F2);     // F2 = increase
-	// Also register custom hotkeys if enabled
+
+	// Always register F1/F2 as fixed global brightness hotkeys.
+	bool defaultsOk = true;
+	defaultsOk = registerOneHotkey(h, ID_HOTKEY_DOWN, 0, VK_F1, L"Default F1 (decrease)", true) && defaultsOk;
+	defaultsOk = registerOneHotkey(h, ID_HOTKEY_UP, 0, VK_F2, L"Default F2 (increase)", true) && defaultsOk;
+
+	// Register optional custom hotkeys as extras, without replacing F1/F2.
 	if (g_settings.enableCustomHotkeys) {
 		if (g_settings.hkUp.vk)
-			ok = ok && RegisterHotKey(h, ID_HOTKEY_UP, g_settings.hkUp.mods, g_settings.hkUp.vk);
+			registerOneHotkey(h, ID_HOTKEY_CUSTOM_UP, g_settings.hkUp.mods, g_settings.hkUp.vk,
+			                  L"Custom increase", false);
 		if (g_settings.hkDown.vk)
-			ok = ok && RegisterHotKey(h, ID_HOTKEY_DOWN, g_settings.hkDown.mods, g_settings.hkDown.vk);
+			registerOneHotkey(h, ID_HOTKEY_CUSTOM_DOWN, g_settings.hkDown.mods, g_settings.hkDown.vk,
+			                  L"Custom decrease", false);
 	}
-	return ok;
+	return defaultsOk;
 }
 
 /* ---------- prototypes ---------- */
@@ -329,7 +363,7 @@ static ULONG mapLuxToBrightness(float lux, const DisplayDevice &dev) {
 }
 
 /* ---------- Central Brightness Setter ---------- */
-static void SetBrightness(DisplayDevice &dev, ULONG val, bool isUserAction, bool showOSD) {
+static void SetBrightness(DisplayDevice &dev, ULONG val, bool isUserAction, OSDPolicy osdPolicy) {
 	ULONG safeVal = std::clamp(val, dev.minBrightness, dev.maxBrightness);
 	if (safeVal != dev.currentBrightness) {
 		int rc = dev.setBrightness(safeVal);
@@ -345,7 +379,7 @@ static void SetBrightness(DisplayDevice &dev, ULONG val, bool isUserAction, bool
 				dev.baseLux = getAmbientLux(dev);
 		}
 
-		if (showOSD && g_settings.showOSD)
+		if (shouldShowOSD(osdPolicy))
 			OSDWindow::Show((int)dev.currentBrightness, (int)dev.maxBrightness);
 	}
 }
@@ -364,29 +398,29 @@ static ULONG mapBrightnessAcrossDisplays(ULONG val, const DisplayDevice &from, c
 }
 
 // Apply brightness to all connected displays (linked mode, proportional nit mapping)
-static void SetBrightnessLinked(ULONG val, const DisplayDevice &refDev, bool isUserAction, bool showOSD) {
+static void SetBrightnessLinked(ULONG val, const DisplayDevice &refDev, bool isUserAction, OSDPolicy osdPolicy) {
 	for (auto &dev : g_displays) {
 		ULONG mapped = mapBrightnessAcrossDisplays(val, refDev, dev);
-		SetBrightness(dev, mapped, isUserAction, showOSD);
+		SetBrightness(dev, mapped, isUserAction, osdPolicy);
 	}
 }
 
 // Apply brightness change based on current mode (linked or single display)
-static void ApplyBrightness(ULONG val, bool isUserAction, bool showOSD) {
+static void ApplyBrightness(ULONG val, bool isUserAction, OSDPolicy osdPolicy) {
 	std::lock_guard<std::mutex> lock(g_displayMutex);
 	if (g_displays.empty()) return;
 
 	if (g_settings.linkedMode || g_displays.size() == 1) {
 		ULONG idx = std::min((ULONG)(g_displays.size() - 1), g_settings.activeDisplayIndex);
-		SetBrightnessLinked(val, g_displays[idx], isUserAction, showOSD);
+		SetBrightnessLinked(val, g_displays[idx], isUserAction, osdPolicy);
 	} else {
 		ULONG idx = std::min((ULONG)(g_displays.size() - 1), g_settings.activeDisplayIndex);
-		SetBrightness(g_displays[idx], val, isUserAction, showOSD);
+		SetBrightness(g_displays[idx], val, isUserAction, osdPolicy);
 	}
 }
 
 /* ---------- helpers: brightness step ---------- */
-static void adjustBrightnessByStep(int direction) {
+static void adjustBrightnessByStep(int direction, OSDPolicy osdPolicy) {
 	std::lock_guard<std::mutex> lock(g_displayMutex);
 	if (g_displays.empty()) return;
 
@@ -410,11 +444,15 @@ static void adjustBrightnessByStep(int direction) {
 
 	if (newBrightness != ref.currentBrightness) {
 		if (g_settings.linkedMode || g_displays.size() == 1) {
-			SetBrightnessLinked(newBrightness, ref, true, true);
+			SetBrightnessLinked(newBrightness, ref, true, osdPolicy);
 		} else {
-			SetBrightness(ref, newBrightness, true, true);
+			SetBrightness(ref, newBrightness, true, osdPolicy);
 		}
 	}
+}
+
+static void adjustBrightnessFromKeyboard(int direction) {
+	adjustBrightnessByStep(direction, OSDPolicy::ForceShow);
 }
 
 /* ---------- Options Dialog (removed - now uses SettingsWindow) ---------- */
@@ -438,12 +476,12 @@ static std::wstring buildDisplayStatusLine() {
 /* ---------- hidden window & WndProc ---------- */
 LRESULT CALLBACK HiddenWndProc(HWND h, UINT m, WPARAM wParam, LPARAM lParam) {
 	if (m == WM_HOTKEY) {
-		if (wParam == ID_HOTKEY_UP) {
-			adjustBrightnessByStep(+1);
+		if (wParam == ID_HOTKEY_UP || wParam == ID_HOTKEY_CUSTOM_UP) {
+			adjustBrightnessFromKeyboard(+1);
 			return 0;
 		}
-		if (wParam == ID_HOTKEY_DOWN) {
-			adjustBrightnessByStep(-1);
+		if (wParam == ID_HOTKEY_DOWN || wParam == ID_HOTKEY_CUSTOM_DOWN) {
+			adjustBrightnessFromKeyboard(-1);
 			return 0;
 		}
 	}
@@ -461,9 +499,9 @@ LRESULT CALLBACK HiddenWndProc(HWND h, UINT m, WPARAM wParam, LPARAM lParam) {
 						if (hid.dwSizeHid >= 3) {
 							USHORT usage = report[1] | (report[2] << 8);
 							if (usage == 0x006F)
-								adjustBrightnessByStep(+1);
+								adjustBrightnessFromKeyboard(+1);
 							else if (usage == 0x0070)
-								adjustBrightnessByStep(-1);
+								adjustBrightnessFromKeyboard(-1);
 						}
 					}
 				}
@@ -491,7 +529,7 @@ LRESULT CALLBACK HiddenWndProc(HWND h, UINT m, WPARAM wParam, LPARAM lParam) {
 			TrayPopup::Show(h, pct, [refMin, refMax](int newPct) {
 				ULONG r   = refMax - refMin;
 				ULONG val = refMin + (ULONG)((float)r * (float)newPct / 100.0f);
-				ApplyBrightness(val, true, false);
+				ApplyBrightness(val, true, OSDPolicy::Hide);
 			});
 			return 0;
 		}
@@ -686,7 +724,7 @@ void startWorker() {
 						if (diff) {
 							long step  = std::max((long)((dev.maxBrightness - dev.minBrightness) * 0.02f), 500L);
 							long delta = std::clamp(diff, -step, step);
-							SetBrightness(dev, dev.currentBrightness + delta, false, false);
+							SetBrightness(dev, dev.currentBrightness + delta, false, OSDPolicy::Hide);
 						}
 					}
 				}
@@ -698,6 +736,29 @@ void startWorker() {
 
 /* ---------- WinMain ---------- */
 int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+	int argc = 0;
+	LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	bool runAutoSleepTask = false;
+	if (argv) {
+		for (int i = 1; i < argc; ++i) {
+			if (_wcsicmp(argv[i], L"--run-auto-sleep") == 0) {
+				runAutoSleepTask = true;
+				break;
+			}
+		}
+		LocalFree(argv);
+	}
+
+	if (runAutoSleepTask) {
+		INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES | ICC_DATE_CLASSES};
+		InitCommonControlsEx(&icc);
+		CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+		g_settings.Load();
+		int rc = RunScheduledSleepFlow();
+		CoUninitialize();
+		return rc;
+	}
+
 	HANDLE hSingleInstance = CreateMutexW(nullptr, TRUE, L"brt");
 	if (GetLastError() == ERROR_ALREADY_EXISTS) {
 		if (hSingleInstance) CloseHandle(hSingleInstance);
@@ -709,7 +770,7 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 	g_hInst = hInst;
-	INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES};
+	INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_WIN95_CLASSES | ICC_DATE_CLASSES};
 	InitCommonControlsEx(&icc);
 
 	g_settings.Load();
@@ -754,7 +815,9 @@ int APIENTRY wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 		            L"Failed to create the system tray icon.\nUse Task Manager to exit if needed.",
 		            L"Studio Brightness ++", MB_ICONWARNING);
 	}
-	registerHotkeys(h);
+	if (!registerHotkeys(h)) {
+		Log::Warn(L"Default F1/F2 hotkeys were not fully registered; brightness key feedback may be unavailable.");
+	}
 	startWorker();
 
 	MSG msg;

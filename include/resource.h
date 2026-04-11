@@ -36,6 +36,16 @@
 #define IDC_ABOUT_VERSION        1301
 #define IDC_ABOUT_LINK           1302
 
+// Power Tab
+#define IDC_POWER_AUTOMATION_ENABLE 1401
+#define IDC_POWER_WAKE_ENABLE       1402
+#define IDC_POWER_WAKE_TIME         1403
+#define IDC_POWER_SLEEP_ENABLE      1404
+#define IDC_POWER_SLEEP_TIME        1405
+#define IDC_POWER_SLEEP_COUNTDOWN   1406
+#define IDC_POWER_COUNTDOWN_LABEL   1407
+#define IDC_POWER_COUNTDOWN_EDIT    1408
+
 // Dialog Buttons
 #define IDOK_SETTINGS            2001
 #define IDCANCEL_SETTINGS        2002
@@ -43,3 +53,5 @@
 // Hotkey IDs
 #define ID_HOTKEY_UP   4001
 #define ID_HOTKEY_DOWN 4002
+#define ID_HOTKEY_CUSTOM_UP   4003
+#define ID_HOTKEY_CUSTOM_DOWN 4004
